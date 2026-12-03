@@ -1,0 +1,71 @@
+name: release
+
+# Push a tag such as v0.1.0. The workflow builds four files:
+# libnosync-{glibc,musl}-{x86_64,aarch64}.so. Then it writes the
+# SHA-256 files, adds a build provenance attestation and makes a release.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.os }}, ${{ matrix.libc }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        libc: [glibc, musl]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build in a container
+        env:
+          LIBC: ${{ matrix.libc }}
+        run: scripts/build-in-docker.sh "$LIBC" "$(uname -m)" dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libnosync-${{ matrix.libc }}-${{ matrix.os }}
+          path: dist/libnosync-*.so
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: libnosync-*
+          merge-multiple: true
+
+      - name: Write the SHA-256 files
+        working-directory: dist
+        run: |
+          ls -l
+          test "$(find . -name 'libnosync-*.so' | wc -l)" = 4
+          for f in libnosync-*.so; do sha256sum "$f" > "$f.sha256"; done
+          sha256sum libnosync-*.so > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/libnosync-*.so
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG"
