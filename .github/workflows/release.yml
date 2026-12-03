@@ -30,6 +30,13 @@ jobs:
           LIBC: ${{ matrix.libc }}
         run: scripts/build-in-docker.sh "$LIBC" "$(uname -m)" dist
 
+      - name: Check the mark of the musl file and the libc mismatch
+        if: matrix.libc == 'musl'
+        run: |
+          f="dist/libnosync-musl-$(uname -m).so"
+          test "$(od -An -tx1 -j7 -N1 "$f" | tr -d ' ')" = ff
+          timeout 600 tests/libc-mismatch.sh "$f"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: libnosync-${{ matrix.libc }}-${{ matrix.os }}

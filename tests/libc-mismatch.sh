@@ -65,11 +65,12 @@ if [ "$(printf '%s\n' "$out" | grep -c '^rc=0$')" = 2 ]; then ok "ubuntu:20.04 (
 
 # 2. musl process (alpine): the file loads, and a record is written.
 mkdir -p "$build/arec"
-out="$(docker run --rm -v "$root:/src:ro" -v "$musl_lib:/l.so:ro" -v "$build/arec:/rec" alpine:3.22 sh -c '
+out="$(docker run --rm -e "OWNER=$(id -u):$(id -g)" -v "$root:/src:ro" -v "$musl_lib:/l.so:ro" -v "$build/arec:/rec" alpine:3.22 sh -c '
 	apk add --no-cache gcc musl-dev > /dev/null || exit 90
 	gcc -O2 -pthread -o /tmp/synctest /src/tests/synctest.c || exit 91
 	LD_PRELOAD=/l.so NOSYNC_MODE=count NOSYNC_DIR=/rec /tmp/synctest all /tmp/all.dat > /dev/null; echo rc=$?
-	LD_PRELOAD=/l.so NOSYNC_MODE=skip /tmp/synctest errors' 2>&1)"
+	LD_PRELOAD=/l.so NOSYNC_MODE=skip /tmp/synctest errors
+	chown -R "$OWNER" /rec' 2>&1)"
 if printf '%s\n' "$out" | grep -q '^rc=0$'; then ok "alpine: synctest all with the musl library: exit 0"; else bad "alpine: synctest all" "$out"; fi
 if [ "$(nrec "$build/arec")" -ge 1 ]; then ok "alpine: a record file is written"; else bad "alpine: no record file"; fi
 if printf '%s\n' "$out" | grep -q '^pipe fsync=0 fdatasync=0 sync_file_range=0$'; then ok "alpine: skip mode is active"; else bad "alpine: skip mode" "$out"; fi
