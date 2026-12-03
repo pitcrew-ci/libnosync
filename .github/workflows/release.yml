@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 name: release
 
-# Push a tag such as v0.1.0. The workflow builds four files:
-# libnosync-{glibc,musl}-{x86_64,aarch64}.so. Then it writes the
-# SHA-256 files, adds a build provenance attestation and makes a release.
+# Push a tag such as v0.1.0. The workflow builds five files:
+# libnosync-{glibc,musl}-{x86_64,aarch64}.so and
+# libnosync-macos-universal.dylib. Then it writes the SHA-256 files,
+# adds a build provenance attestation and makes a release.
 
 on:
   push:
@@ -43,8 +44,26 @@ jobs:
           path: dist/libnosync-*.so
           if-no-files-found: error
 
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the universal library
+        run: scripts/build-macos.sh dist/libnosync-macos-universal.dylib
+
+      - name: Tests
+        run: NOSYNC_LIB="$PWD/dist/libnosync-macos-universal.dylib" tests/run-macos.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libnosync-macos
+          path: dist/libnosync-macos-universal.dylib
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -62,14 +81,16 @@ jobs:
         working-directory: dist
         run: |
           ls -l
-          test "$(find . -name 'libnosync-*.so' | wc -l)" = 4
-          for f in libnosync-*.so; do sha256sum "$f" > "$f.sha256"; done
-          sha256sum libnosync-*.so > SHA256SUMS
+          test "$(find . -name 'libnosync-*.so' -o -name 'libnosync-*.dylib' | wc -l)" = 5
+          for f in libnosync-*.so libnosync-*.dylib; do sha256sum "$f" > "$f.sha256"; done
+          sha256sum libnosync-*.so libnosync-*.dylib > SHA256SUMS
           cat SHA256SUMS
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/libnosync-*.so
+          subject-path: |
+            dist/libnosync-*.so
+            dist/libnosync-*.dylib
 
       - name: Create the release
         env:
