@@ -1,6 +1,6 @@
 # libnosync
 
-A small preload library for Linux. It skips or counts `fsync` and other
+A small preload library for Linux and macOS. It skips or counts `fsync` and other
 sync calls in the programs that you start with it.
 
 Many tools call `fsync` to make data safe from a power loss: package
@@ -40,13 +40,14 @@ name and prints a Markdown table.
 
 ## Release files
 
-Each release has four library files. Each file has a `.sha256` file in
-`sha256sum` format. The file `SHA256SUMS` lists all four.
+Each release has five library files. Each file has a `.sha256` file in
+`sha256sum` format. The file `SHA256SUMS` lists all five.
 
 - `libnosync-glibc-x86_64.so`
 - `libnosync-glibc-aarch64.so`
 - `libnosync-musl-x86_64.so`
 - `libnosync-musl-aarch64.so`
+- `libnosync-macos-universal.dylib`
 
 The glibc files are built in Ubuntu 22.04 (glibc 2.35). They load on
 that release and on newer ones. The musl files are built in Alpine.
@@ -68,6 +69,61 @@ mkdir -p /tmp/rec
 LD_PRELOAD=$PWD/libnosync-glibc-x86_64.so NOSYNC_MODE=count NOSYNC_DIR=/tmp/rec make test
 scripts/report.sh /tmp/rec
 ```
+
+## macOS
+
+The file `libnosync-macos-universal.dylib` has an `arm64` slice and an
+`x86_64` slice. It needs macOS 11 or newer. It has an ad-hoc signature.
+The library uses the dyld interpose section. A program loads it
+through `DYLD_INSERT_LIBRARIES`:
+
+```sh
+shasum -a 256 -c libnosync-macos-universal.dylib.sha256
+DYLD_INSERT_LIBRARIES=$PWD/libnosync-macos-universal.dylib NOSYNC_MODE=skip ./run-tests
+```
+
+The modes, `NOSYNC_DIR` and the record format are the same as on Linux.
+The macOS library counts seven kinds of call: `fsync`, `fdatasync`,
+`sync`, `msync`, `open_sync`, `fullfsync` and `barrierfsync`. The kinds
+`fullfsync` and `barrierfsync` are the `fcntl` calls with `F_FULLFSYNC`
+and `F_BARRIERFSYNC`. The other `fcntl` commands pass through and are
+not counted.
+
+The library works for the program that you start. A program that this
+program starts does not get the library. At load time the library
+removes its own entry from `DYLD_INSERT_LIBRARIES`, so `system()`,
+`posix_spawn()` and `exec` start their children without it. A forked
+child keeps the library. Do not start `make` or a shell script this
+way: the library does not reach the programs that they start.
+
+A launcher starts the real program with `exec`. The real program then
+has no library. The `python3` of Homebrew is a launcher.
+`NOSYNC_INHERIT=1` keeps the library for one more program. The value is
+a count from 1 to 8. Each program that loads the library lowers it by
+one. A system program such as `/bin/sh` can stop when it gets the
+library (see below).
+
+Limits:
+
+- On Apple silicon some system programs stop with exit code 134 when
+  you insert the library (`/bin/sync` and `/usr/bin/env`; `/bin/sh` on
+  macOS 15). These programs are `arm64e` programs, and the library has
+  no `arm64e` slice. This is the probable cause, but it is not proved:
+  `/bin/bash` and `/bin/zsh` are also `arm64e` programs, and they load
+  the library. On an Intel Mac the system programs load the library. This was
+  measured on three GitHub runners: `macos-15`, `macos-26` and
+  `macos-15-intel`. SIP was off on all of them. A Mac with SIP on is not
+  measured.
+- `/bin/bash` and `/bin/zsh` can pass the variable to their child
+  programs. Do not depend on a shell to remove it. Start the target
+  program directly. Use the Bash form `VAR=value program`. Do not use
+  `env VAR=value program`.
+- A program with the hardened runtime and no entitlement for library
+  injection ignores `DYLD_INSERT_LIBRARIES`.
+- Do not set `DYLD_INSERT_LIBRARIES` for the whole session. Set it for
+  one command.
+
+Not tested: the `$NOCANCEL` variants and `aio_fsync`.
 
 ## Safety
 
@@ -110,6 +166,10 @@ The library works only for programs that call the libc functions.
 - `tests/libc-mismatch.sh` checks a musl library in a glibc process and
   a static program.
 - `tests/bench.sh [ROWS]` runs a `sqlite3` benchmark.
+- `tests/run-macos.sh` builds the macOS library and a test program, and
+  checks each mode. Run it on macOS. `tests/limits-macos.sh` prints one
+  `ASSUMPTION` line for each limit of the macOS library.
+- `scripts/build-macos.sh OUTPUT.dylib` builds the macOS library.
 - `scripts/build.sh OUTPUT.so` builds the library. `CC` and `CFLAGS`
   change the compiler and the flags.
 - `scripts/build-in-docker.sh LIBC ARCH OUTDIR` builds in a container.
