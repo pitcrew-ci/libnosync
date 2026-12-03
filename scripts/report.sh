@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Sum the per-process records of the nosync library and print a
 # Markdown table: one row for each process name.
 # Usage: scripts/report.sh RECORD_DIR [MAX_ROWS]

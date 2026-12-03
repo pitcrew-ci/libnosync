@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Build the preload library from src/nosync.c.
 # Usage: scripts/build.sh OUTPUT.so
 # CC selects the compiler (default: cc). CFLAGS adds flags.

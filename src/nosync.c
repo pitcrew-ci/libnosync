@@ -22,8 +22,11 @@
 // numbers in place. Thus the record stays correct when the process
 // ends with _exit() or exec(), or when it is killed.
 //
-// The library uses only documented libc interfaces: dlsym(RTLD_NEXT),
-// mmap(2), clock_gettime(2) and pthread_atfork(3).
+// The library uses only these libc interfaces: dlsym(RTLD_NEXT),
+// mmap, clock_gettime, pthread_atfork, fcntl, close, write, getpid,
+// getenv, snprintf and strcmp. It also reads program_invocation_short_name,
+// a GNU extension that musl provides too. Keep this list short: it is the
+// part of the code that depends on the libc.
 
 #define _GNU_SOURCE
 #undef _FORTIFY_SOURCE

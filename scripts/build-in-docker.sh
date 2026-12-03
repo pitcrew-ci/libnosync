@@ -4,8 +4,8 @@
 # Usage: scripts/build-in-docker.sh LIBC ARCH OUTDIR
 #   LIBC   glibc (image ubuntu:22.04) or musl (image alpine:3.22)
 #   ARCH   x86_64 or aarch64
-# The script writes OUTDIR/libnosync-LIBC-ARCH.so. In the musl image it
-# also runs tests/run.sh with the new library.
+# The script writes OUTDIR/libnosync-LIBC-ARCH.so. The container runs
+# tests/run.sh first. The musl file gets an EI_OSABI mark (see below).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 libc="${1:?usage: build-in-docker.sh LIBC ARCH OUTDIR}"
@@ -35,19 +35,19 @@ name="libnosync-$libc-$arch.so"
 
 # The container copies the read-only source to /work and builds there.
 # The test run needs a writable copy.
-# The musl build has no DT_NEEDED entry for the musl libc (-nodefaultlibs).
-# Without this, the glibc loader stops a glibc program that preloads the
-# file, because it cannot find the musl libc. With this, the loader
-# loads the file and the library uses the libc of the process.
 inner='set -euo pipefail
 cp -r /src /work
 cd /work
+bash tests/run.sh
 scripts/build.sh /out/'$name'
 strip --strip-unneeded /out/'$name'
 '
 if [ "$libc" = musl ]; then
-	inner='export CFLAGS=-nodefaultlibs
-'"$inner"'bash tests/run.sh
+	# Mark the musl file: set byte 7 of the ELF header (EI_OSABI) to 0xff.
+	# A glibc loader then refuses the file with one error line, and the
+	# program runs without the library. A musl loader does not read this
+	# byte and loads the file. Do this after strip.
+	inner="$inner"'printf "\377" | dd of=/out/'$name' bs=1 seek=7 conv=notrunc status=none
 '
 fi
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # A small benchmark: sqlite3 inserts, each in its own transaction, with
 # and without the library. It prints the times; it checks nothing.
 # Usage: tests/bench.sh [ROWS]

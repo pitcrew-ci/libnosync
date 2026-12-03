@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Build the library and the test program, then check each mode.
 # Usage: tests/run.sh
 # NOSYNC_TEST_DIR selects the directory for the test files. Use a
@@ -79,6 +80,21 @@ expect "off: no records" 0 "$(recs "$d")"
 d="$(newdir nodir)"
 env LD_PRELOAD="$lib" NOSYNC_MODE=count NOSYNC_DIR= "$prog" all "$work/all.dat"
 expect "count without NOSYNC_DIR: no records" 0 "$(recs "$d")"
+
+# 3b. A directory that does not exist or is not writable: the process
+# runs, writes no output and makes no record.
+out="$(run count "$work/no/such/dir" "$prog" all "$work/all.dat" 2>&1)"; rc=$?
+expect "missing NOSYNC_DIR: exit 0" 0 "$rc"
+expect "missing NOSYNC_DIR: no output" "" "$out"
+d="$(newdir ro)"
+chmod 555 "$d" 2> /dev/null
+if [ ! -w "$d" ]; then # skipped when chmod fails or the user is root
+	out="$(run count "$d" "$prog" all "$work/all.dat" 2>&1)"; rc=$?
+	expect "read-only NOSYNC_DIR: exit 0" 0 "$rc"
+	expect "read-only NOSYNC_DIR: no output" "" "$out"
+	expect "read-only NOSYNC_DIR: no records" 0 "$(recs "$d")"
+fi
+chmod 755 "$d" 2> /dev/null
 
 # 4. Fork and _exit: each process has its own record.
 d="$(newdir fork)"

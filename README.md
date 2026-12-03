@@ -87,11 +87,18 @@ The library works only for programs that call the libc functions.
 - Setuid programs ignore `LD_PRELOAD`.
 - `io_uring` sync operations do not go through libc. The library does
   not see them.
-- A musl library in a glibc process: the musl build has no dependency on
-  the musl libc, so the glibc loader loads it, and the library uses the
-  glibc functions of the process. The program runs. Use the file for the
-  libc of the target anyway. A glibc library in a musl process is not
-  tested.
+- A musl file in a glibc process: the musl file has byte 7 of the ELF
+  header (`EI_OSABI`) set to `0xff`. The glibc loader refuses it, prints
+  one line such as `ERROR: ld.so: object '...' from LD_PRELOAD cannot be
+  preloaded (ELF file OS ABI invalid): ignored.` on stderr, and the
+  program runs without the library. This was measured on glibc 2.31,
+  2.35 and the host glibc, on x86_64 only. aarch64 is not measured. The
+  line appears once for each process.
+- A glibc file in a musl process stops the process with exit 127: the
+  musl loader cannot resolve the glibc symbols. Choose the file by the
+  libc of the target. The caller (`pit`) must detect the libc first, for
+  example by the file `/lib/ld-musl-<arch>.so.1`, before it sets
+  `LD_PRELOAD`.
 - A 32-bit program cannot load a 64-bit library.
 - `sudo` removes `LD_PRELOAD` from the environment.
 

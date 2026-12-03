@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 name: ci
 
 on:
@@ -31,7 +32,7 @@ jobs:
 
       - name: Check the libc mismatch and static programs
         if: matrix.libc == 'musl'
-        run: timeout 600 tests/libc-mismatch.sh
+        run: timeout 600 tests/libc-mismatch.sh "dist/libnosync-musl-$(uname -m).so"
 
   shellcheck:
     runs-on: ubuntu-24.04
