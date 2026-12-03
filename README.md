@@ -91,12 +91,16 @@ not counted.
 
 Limits:
 
-- A program that System Integrity Protection protects ignores
-  `DYLD_INSERT_LIBRARIES`. `/bin/sync` is an example.
-- A program that you start through `/bin/sh`, `/bin/bash` or
-  `/usr/bin/env` does not get the variable. These programs are
-  protected and remove it. Start the target program directly. Use the
-  Bash form `VAR=value program`. Do not use `env VAR=value program`.
+- A program that System Integrity Protection protects does not get
+  the library. `/bin/sync`, `/usr/bin/env` and `/bin/sh` are examples.
+  Measured on a GitHub runner (macOS 15, arm64, SIP off): each of these
+  programs stops with exit code 134 (abort) when you insert the library.
+  With SIP on, the loader is expected to ignore the variable. This was
+  not measured.
+- On the same runner, `/bin/bash` and `/bin/zsh` passed the variable to
+  their child programs. Do not depend on a shell to remove it. Start the
+  target program directly. Use the Bash form `VAR=value program`. Do not
+  use `env VAR=value program`.
 - A program with the hardened runtime and no entitlement for library
   injection ignores `DYLD_INSERT_LIBRARIES`.
 - Do not set `DYLD_INSERT_LIBRARIES` for the whole session. Set it for
