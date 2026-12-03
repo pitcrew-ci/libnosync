@@ -62,6 +62,14 @@ static int cmd_loop(const char *path, int n)
 	return 0;
 }
 
+#ifdef __APPLE__
+int fdatasync(int); // some SDKs have no declaration
+
+#ifndef F_BARRIERFSYNC
+#define F_BARRIERFSYNC 85
+#endif
+#endif
+
 static const char *result(int r)
 {
 	static char buf[8][32];
@@ -88,6 +96,16 @@ static int cmd_errors(void)
 	int p[2];
 	if (pipe(p) != 0)
 		die("pipe");
+#ifdef __APPLE__
+	printf("pipe fsync=%s", result(fsync(p[1])));
+	printf(" fdatasync=%s", result(fdatasync(p[1])));
+	printf(" fullfsync=%s", result(fcntl(p[1], F_FULLFSYNC)));
+	printf(" barrierfsync=%s\n", result(fcntl(p[1], F_BARRIERFSYNC)));
+	printf("badfd fsync=%s", result(fsync(-1)));
+	printf(" fdatasync=%s", result(fdatasync(-1)));
+	printf(" fullfsync=%s", result(fcntl(-1, F_FULLFSYNC)));
+	printf(" barrierfsync=%s\n", result(fcntl(-1, F_BARRIERFSYNC)));
+#else
 	printf("pipe fsync=%s", result(fsync(p[1])));
 	printf(" fdatasync=%s", result(fdatasync(p[1])));
 	printf(" sync_file_range=%s\n", result(sync_file_range(p[1], 0, 0, SYNC_FILE_RANGE_WRITE)));
@@ -95,6 +113,7 @@ static int cmd_errors(void)
 	printf(" fdatasync=%s", result(fdatasync(-1)));
 	printf(" syncfs=%s", result(syncfs(-1)));
 	printf(" sync_file_range=%s\n", result(sync_file_range(-1, 0, 0, 0)));
+#endif
 	return 0;
 }
 
@@ -108,8 +127,10 @@ static int cmd_all(const char *path)
 	if (fdatasync(fd) != 0)
 		die("fdatasync");
 	sync();
+#ifndef __APPLE__
 	if (syncfs(fd) != 0)
 		die("syncfs");
+#endif
 	void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (m == MAP_FAILED)
 		die("mmap");
@@ -119,8 +140,17 @@ static int cmd_all(const char *path)
 	if (msync(m, 4096, MS_ASYNC) != 0) // not counted
 		die("msync async");
 	munmap(m, 4096);
+#ifdef __APPLE__
+	// The drive can refuse these calls (for example in a virtual
+	// machine). The library counts the call in all cases.
+	if (fcntl(fd, F_FULLFSYNC) != 0)
+		perror("F_FULLFSYNC");
+	if (fcntl(fd, F_BARRIERFSYNC) != 0)
+		perror("F_BARRIERFSYNC");
+#else
 	if (sync_file_range(fd, 0, 4096, SYNC_FILE_RANGE_WRITE) != 0)
 		die("sync_file_range");
+#endif
 	close(fd);
 	fd = open(path, O_WRONLY | O_SYNC);
 	if (fd < 0)
@@ -187,6 +217,50 @@ static int cmd_fork(const char *path)
 	return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : 1;
 }
 
+#ifdef __APPLE__
+// fcntl FILE: call the fcntl commands that the library must pass
+// through. Print "fcntl ok" or the first failure.
+static int cmd_fcntl(const char *path)
+{
+	int fd = open_rw(path);
+	int fl = fcntl(fd, F_GETFL);
+	if (fl < 0)
+		return printf("fcntl F_GETFL failed\n"), 1;
+	if (fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0)
+		return printf("fcntl F_SETFL (set) failed\n"), 1;
+	if (!(fcntl(fd, F_GETFL) & O_NONBLOCK))
+		return printf("fcntl F_SETFL did not set O_NONBLOCK\n"), 1;
+	if (fcntl(fd, F_SETFL, fl) != 0)
+		return printf("fcntl F_SETFL (clear) failed\n"), 1;
+	if (fcntl(fd, F_GETFL) & O_NONBLOCK)
+		return printf("fcntl F_SETFL did not clear O_NONBLOCK\n"), 1;
+
+	char buf[PATH_MAX];
+	if (fcntl(fd, F_GETPATH, buf) != 0)
+		return printf("fcntl F_GETPATH failed\n"), 1;
+	const char *base = strrchr(path, '/');
+	base = base ? base + 1 : path;
+	size_t bl = strlen(base), pl = strlen(buf);
+	if (pl < bl || strcmp(buf + pl - bl, base) != 0)
+		return printf("fcntl F_GETPATH wrong path\n"), 1;
+
+	struct flock fk;
+	memset(&fk, 0, sizeof(fk));
+	fk.l_type = F_WRLCK;
+	fk.l_whence = SEEK_SET;
+	if (fcntl(fd, F_SETLK, &fk) != 0)
+		return printf("fcntl F_SETLK failed\n"), 1;
+	memset(&fk, 0, sizeof(fk));
+	fk.l_type = F_WRLCK;
+	fk.l_whence = SEEK_SET;
+	if (fcntl(fd, F_GETLK, &fk) != 0)
+		return printf("fcntl F_GETLK failed\n"), 1;
+	close(fd);
+	printf("fcntl ok\n");
+	return 0;
+}
+#endif
+
 static const char *thr_path;
 static int thr_n;
 
@@ -226,12 +300,16 @@ int main(int argc, char **argv)
 		return cmd_errors();
 	if (argc >= 3 && strcmp(argv[1], "all") == 0)
 		return cmd_all(argv[2]);
+#ifdef __APPLE__
+	if (argc >= 3 && strcmp(argv[1], "fcntl") == 0)
+		return cmd_fcntl(argv[2]);
+#endif
 	if (argc >= 3 && strcmp(argv[1], "oflags") == 0)
 		return cmd_oflags(argv[2]);
 	if (argc >= 3 && strcmp(argv[1], "fork") == 0)
 		return cmd_fork(argv[2]);
 	if (argc >= 5 && strcmp(argv[1], "threads") == 0)
 		return cmd_threads(argv[2], atoi(argv[3]), atoi(argv[4]));
-	fprintf(stderr, "usage: synctest loop|errors|all|oflags|fork|threads ...\n");
+	fprintf(stderr, "usage: synctest loop|errors|all|oflags|fork|threads|fcntl ...\n");
 	return 2;
 }
