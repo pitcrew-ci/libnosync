@@ -105,10 +105,12 @@ library (see below).
 
 Limits:
 
-- On Apple silicon the system programs are `arm64e` programs. The
-  library has no `arm64e` slice. Some of them stop with exit code 134
-  when you insert the library (`/bin/sync` and `/usr/bin/env`; `/bin/sh`
-  on macOS 15). On an Intel Mac they load the library. This was
+- On Apple silicon some system programs stop with exit code 134 when
+  you insert the library (`/bin/sync` and `/usr/bin/env`; `/bin/sh` on
+  macOS 15). These programs are `arm64e` programs, and the library has
+  no `arm64e` slice. This is the probable cause, but it is not proved:
+  `/bin/bash` and `/bin/zsh` are also `arm64e` programs, and they load
+  the library. On an Intel Mac the system programs load the library. This was
   measured on three GitHub runners: `macos-15`, `macos-26` and
   `macos-15-intel`. SIP was off on all of them. A Mac with SIP on is not
   measured.
