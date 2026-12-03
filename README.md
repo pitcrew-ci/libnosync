@@ -79,7 +79,7 @@ through `DYLD_INSERT_LIBRARIES`:
 
 ```sh
 shasum -a 256 -c libnosync-macos-universal.dylib.sha256
-DYLD_INSERT_LIBRARIES=$PWD/libnosync-macos-universal.dylib NOSYNC_MODE=skip make test
+DYLD_INSERT_LIBRARIES=$PWD/libnosync-macos-universal.dylib NOSYNC_MODE=skip ./run-tests
 ```
 
 The modes, `NOSYNC_DIR` and the record format are the same as on Linux.
@@ -88,6 +88,15 @@ The macOS library counts seven kinds of call: `fsync`, `fdatasync`,
 `fullfsync` and `barrierfsync` are the `fcntl` calls with `F_FULLFSYNC`
 and `F_BARRIERFSYNC`. The other `fcntl` commands pass through and are
 not counted.
+
+The library works for the program that you start. A program that this
+program starts does not get the library. At load time the library
+removes its own entry from `DYLD_INSERT_LIBRARIES`, so `system()`,
+`posix_spawn()` and `exec` start their children without it. A forked
+child keeps the library. `NOSYNC_INHERIT=1` keeps the entry. Then a
+system program such as `/bin/sh` can stop (see below). Do not start
+`make` or a shell script this way: the library does not reach the
+programs that they start.
 
 Limits:
 

@@ -19,10 +19,20 @@ all() { find "$dir" -maxdepth 1 -name '*.rec' -exec cat {} +; }
 
 mode="$(all | awk '$1 == "mode" { m[$2] = 1 } END { s = ""; for (x in m) s = s (s == "" ? "" : "+") x; print s }')"
 
+# The kinds that the records hold, in a fixed order. Linux records hold
+# fsync, fdatasync, sync, syncfs, msync, sync_file_range and open_sync.
+# macOS records hold fsync, fdatasync, sync, msync, open_sync, fullfsync
+# and barrierfsync.
+kinds="$(all | awk '
+	BEGIN { nk = split("fsync fdatasync sync syncfs msync sync_file_range open_sync fullfsync barrierfsync", order, " ") }
+	NF == 3 && $1 != "nosync-record" { seen[$1] = 1 }
+	END { s = ""; for (i = 1; i <= nk; i++) if (seen[order[i]]) s = s (s == "" ? "" : " ") order[i]; print s }')"
+nc="$(printf '%s\n' "$kinds" | wc -w | tr -d ' ')"
+
 # One line per process name: name, processes, calls of each kind,
 # total calls, total nanoseconds. Sorted by time, then by calls.
-rows="$(all | awk -v OFS="$tab" '
-	BEGIN { nk = split("fsync fdatasync sync syncfs msync sync_file_range open_sync", kind, " ") }
+rows="$(all | awk -v OFS="$tab" -v kinds="$kinds" '
+	BEGIN { nk = split(kinds, kind, " ") }
 	$0 == "nosync-record 1" { ok = 1; name = "?"; next }
 	!ok { next }
 	$1 == "comm" { name = $2; procs[name]++; next }
@@ -35,7 +45,7 @@ rows="$(all | awk -v OFS="$tab" '
 			for (i = 1; i <= nk; i++) line = line OFS (c[n, kind[i]] + 0)
 			printf "%s%s%d%s%.0f\n", line, OFS, tot[n], OFS, ns[n]
 		}
-	}' | sort -t "$tab" -k11,11nr -k10,10nr)"
+	}' | sort -t "$tab" -k$((nc + 4)),$((nc + 4))nr -k$((nc + 3)),$((nc + 3))nr)"
 
 echo "### Sync calls (mode: ${mode:-unknown})"
 echo
@@ -43,21 +53,29 @@ if [ "$mode" = "skip" ]; then
 	echo "The library skipped these calls. The time column is near zero."
 	echo
 fi
-echo "| Process | Processes | fsync | fdatasync | sync | syncfs | msync | sync_file_range | open O_SYNC | Calls | Time (ms) |"
-echo "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
-printf '%s\n' "$rows" | awk -F "$tab" -v max="$max" '
+head="| Process | Processes |"
+rule="|---|--:|"
+for k in $kinds; do
+	if [ "$k" = open_sync ]; then k="open O_SYNC"; fi
+	head="$head $k |"
+	rule="$rule--:|"
+done
+echo "$head Calls | Time (ms) |"
+echo "$rule--:|--:|"
+printf '%s\n' "$rows" | awk -F "$tab" -v max="$max" -v nc="$nc" '
 	{
-		for (i = 2; i <= 10; i++) sum[i] += $i
-		sumns += $11
+		last = nc + 3
+		for (i = 2; i <= last; i++) sum[i] += $i
+		sumns += $(last + 1)
 		if (NR <= max) {
 			printf "| `%s` |", $1
-			for (i = 2; i <= 10; i++) printf " %d |", $i
-			printf " %.1f |\n", $11 / 1e6
+			for (i = 2; i <= last; i++) printf " %d |", $i
+			printf " %.1f |\n", $(last + 1) / 1e6
 		} else other++
 	}
 	END {
-		if (other) printf "| (%d more names) | | | | | | | | | | |\n", other
+		if (other) { printf "| (%d more names) |", other; for (i = 0; i <= nc + 2; i++) printf " |"; printf "\n" }
 		printf "| **Total** |"
-		for (i = 2; i <= 10; i++) printf " **%d** |", sum[i]
+		for (i = 2; i <= nc + 3; i++) printf " **%d** |", sum[i]
 		printf " **%.1f** |\n", sumns / 1e6
 	}'

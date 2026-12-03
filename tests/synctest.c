@@ -15,6 +15,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#ifdef __APPLE__
+#include <spawn.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -262,6 +265,35 @@ static int cmd_fcntl(const char *path)
 }
 #endif
 
+#ifdef __APPLE__
+extern char **environ;
+
+// spawn FILE: call fsync one time, run system("exit 0"), then start
+// this program with "all" through posix_spawn. Print both statuses.
+// The library must not stop these children (see NOSYNC_INHERIT).
+static int cmd_spawn(const char *self, const char *path)
+{
+	int fd = open_rw(path);
+	write_block(fd, 0);
+	fsync(fd);
+	close(fd);
+	int sys = system("exit 0");
+
+	char path2[4096];
+	snprintf(path2, sizeof(path2), "%s.child", path);
+	char *args[] = { (char *)self, (char *)"all", path2, NULL };
+	pid_t pid;
+	int child = -1;
+	if (posix_spawn(&pid, self, NULL, NULL, args, environ) == 0) {
+		int st;
+		if (waitpid(pid, &st, 0) == pid)
+			child = st;
+	}
+	printf("system=%d child=%d\n", sys, child);
+	return 0;
+}
+#endif
+
 static const char *thr_path;
 static int thr_n;
 
@@ -302,6 +334,8 @@ int main(int argc, char **argv)
 	if (argc >= 3 && strcmp(argv[1], "all") == 0)
 		return cmd_all(argv[2]);
 #ifdef __APPLE__
+	if (argc >= 3 && strcmp(argv[1], "spawn") == 0)
+		return cmd_spawn(argv[0], argv[2]);
 	if (argc >= 3 && strcmp(argv[1], "fcntl") == 0)
 		return cmd_fcntl(argv[2]);
 #endif
@@ -311,6 +345,6 @@ int main(int argc, char **argv)
 		return cmd_fork(argv[2]);
 	if (argc >= 5 && strcmp(argv[1], "threads") == 0)
 		return cmd_threads(argv[2], atoi(argv[3]), atoi(argv[4]));
-	fprintf(stderr, "usage: synctest loop|errors|all|oflags|fork|threads|fcntl ...\n");
+	fprintf(stderr, "usage: synctest loop|errors|all|oflags|fork|threads|fcntl|spawn ...\n");
 	return 2;
 }

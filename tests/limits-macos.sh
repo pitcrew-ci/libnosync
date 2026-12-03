@@ -55,6 +55,9 @@ if command -v go > /dev/null 2>&1; then
 	if [ ! -x "$build/gosync" ]; then
 		(cd "$root/tests/gosync" && go build -o "$build/gosync" .) || exit 1
 	fi
+	if [ ! -x "$build/gospawn" ]; then
+		(cd "$root/tests/gospawn" && go build -o "$build/gospawn" .) || exit 1
+	fi
 	have_go=1
 fi
 rm -rf "$work"
@@ -63,34 +66,71 @@ mkdir -p "$work"
 detail "os: $(sw_vers -productVersion) $(uname -m)"
 detail "csrutil: $(csrutil status 2>&1 | head -1)"
 
-# 1. A program that SIP protects ignores DYLD_INSERT_LIBRARIES.
+# first_line FILE: the first line of a file, cut to 300 characters.
+first_line() { head -n 1 "$1" | cut -c 1-300; }
+
+# 1. A program that SIP protects. The plan said "ignores". The first
+# runs showed that such a program stops with exit code 134. The line
+# "holds" needs exit code 0 and no record.
 d="$(newdir sip)"
-run count "$d" /bin/sync > /dev/null 2>&1
+run count "$d" /bin/sync > /dev/null 2> "$work/sip.err"
 rc=$?
-detail "/bin/sync with the library: exit code $rc (134 means the program aborted)"
 n="$(recs "$d")"
-if [ "$n" = 0 ]; then say sip_program_ignores holds; else say sip_program_ignores "DOES NOT HOLD (records=$n)"; fi
+detail "/bin/sync with the library: exit code $rc, first stderr line: $(first_line "$work/sip.err")"
+if [ "$rc" = 0 ] && [ "$n" = 0 ]; then
+	say sip_program_ignores holds
+else
+	say sip_program_ignores "DOES NOT HOLD (exit=$rc, records=$n)"
+fi
 
-# 2. A protected shell removes DYLD_INSERT_LIBRARIES for its children.
+# 1b. The architectures and the signature flags of the system programs.
+# This can show why one program stops and another does not.
+for f in /bin/sync /bin/sh /bin/bash /bin/zsh /usr/bin/env; do
+	detail "$f: archs=$(lipo -archs "$f" 2>&1) $(codesign -dv "$f" 2>&1 | grep -E '^(CodeDirectory|Platform)' | sed 's/^CodeDirectory v=[0-9a-f]* size=[0-9]* //' | tr '\n' ' ')"
+done
+detail "library archs: $(lipo -archs "$lib")"
+
+# 2. A shell and its child. The plan said that a protected shell removes
+# DYLD_INSERT_LIBRARIES for its children. The line "holds" needs no
+# record.
 d="$(newdir sipshell)"
-run count "$d" /bin/bash -c "$prog all $work/sipshell.dat" > /dev/null 2>&1
-detail "/bin/bash child: exit code $?"
+run count "$d" /bin/bash -c "$prog all $work/sipshell.dat" > /dev/null 2> "$work/sipshell.err"
+rc=$?
 n="$(recs "$d")"
-if [ "$n" = 0 ]; then say sip_shell_purges holds; else say sip_shell_purges "DOES NOT HOLD (records=$n)"; fi
+detail "/bin/bash child: exit code $rc, first stderr line: $(first_line "$work/sipshell.err")"
+if [ "$rc" = 0 ] && [ "$n" = 0 ]; then
+	say sip_shell_purges holds
+else
+	say sip_shell_purges "DOES NOT HOLD (exit=$rc, records=$n)"
+fi
 
-# 2b. Extra context, not in the plan: /usr/bin/env and /bin/sh.
-d="$(newdir sipenv)"
-run count "$d" /usr/bin/env "$prog" all "$work/sipenv.dat" > /dev/null 2>&1
-detail "/usr/bin/env: exit code $?"
-detail "/usr/bin/env child records=$(recs "$d")"
-d="$(newdir sipsh)"
-run count "$d" /bin/sh -c "$prog all $work/sipsh.dat" > /dev/null 2>&1
-detail "/bin/sh: exit code $?"
-detail "/bin/sh child records=$(recs "$d")"
-d="$(newdir sipzsh)"
-run count "$d" /bin/zsh -c "$prog all $work/sipzsh.dat" > /dev/null 2>&1
-detail "/bin/zsh: exit code $?"
-detail "/bin/zsh child records=$(recs "$d")"
+# 2b. Extra context: other system programs that start a child.
+child_probe() { # NAME COMMAND...: run a system program that starts the test program
+	local name="$1"
+	shift
+	local d
+	d="$(newdir "sip-$name")"
+	run count "$d" "$@" > /dev/null 2> "$work/$name.err"
+	local rc=$?
+	detail "$1: exit code $rc, records=$(recs "$d"), first stderr line: $(first_line "$work/$name.err")"
+}
+child_probe env /usr/bin/env "$prog" all "$work/env.dat"
+child_probe sh /bin/sh -c "$prog all $work/sh.dat"
+child_probe zsh /bin/zsh -c "$prog all $work/zsh.dat"
+
+# 2c. The library removes its own entry from DYLD_INSERT_LIBRARIES. A
+# child of the program then starts without the library, and /bin/sh
+# does not stop. NOSYNC_INHERIT=1 keeps the entry.
+d="$(newdir spawn)"
+out="$(run count "$d" "$prog" spawn "$work/spawn.dat" 2>&1)"
+detail "spawn: $out, records=$(recs "$d")"
+d="$(newdir inherit)"
+out="$(NOSYNC_INHERIT=1 run count "$d" "$prog" spawn "$work/inherit.dat" 2>&1)"
+detail "spawn with NOSYNC_INHERIT=1: $out, records=$(recs "$d")"
+case "$out" in
+"system=0 "*) say inherit_stops_sh "DOES NOT HOLD ($out)" ;;
+*) say inherit_stops_sh holds ;;
+esac
 
 # 3. The SQLite in the shared cache calls the interposed fsync.
 d="$(newdir sqlite)"
@@ -117,8 +157,20 @@ if [ "$have_go" = 1 ]; then
 	run count "$d" "$build/gosync" "$work/go.dat"
 	n="$(calls_of "$d" fullfsync)"
 	if [ "$n" = 1 ]; then say go_sync_is_fullfsync holds; else say go_sync_is_fullfsync "DOES NOT HOLD (fullfsync=$n)"; fi
+	# 5b. The environment that a Go program gives to its child after the
+	# constructor removed the library entry.
+	d="$(newdir gospawn)"
+	out="$(run count "$d" "$build/gospawn" "$work/gospawn.dat" 2>&1)"
+	n="$(recs "$d")"
+	detail "gospawn: $out, records=$n"
+	if [ "$out" = "child ok" ] && [ "$n" = 1 ]; then
+		say unsetenv_reaches_go_child holds
+	else
+		say unsetenv_reaches_go_child "DOES NOT HOLD (out=$out, records=$n)"
+	fi
 else
 	say go_sync_is_fullfsync "skipped (no go)"
+	say unsetenv_reaches_go_child "skipped (no go)"
 fi
 
 # 6. A missing library stops the program. A wrong path does not give a

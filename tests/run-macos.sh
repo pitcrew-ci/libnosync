@@ -22,7 +22,8 @@ expect() { # NAME EXPECTED ACTUAL
 
 # run MODE RECORD_DIR COMMAND...: run with the library inserted. The
 # three variables are in the prefix of the command. Do not use env(1):
-# it is a protected program and it removes DYLD_* variables.
+# it is a protected program, and a protected program can stop (exit
+# code 134) when it loads the library.
 run() {
 	local mode="$1" dir="$2"
 	shift 2
@@ -99,6 +100,61 @@ expect "fork: two different pid lines" 2 "$(find "$d" -name '*.rec' -exec grep -
 d="$(newdir threads)"
 run count "$d" "$prog" threads "$work/thr.dat" 8 50
 expect "threads: 8 x 50 fdatasync calls" 400 "$(calls_of "$d" fdatasync)"
+
+# 6b. The library works for one program only. A child of the program
+# does not get it, so system() and posix_spawn() do not stop.
+d="$(newdir spawn)"
+out="$(run count "$d" "$prog" spawn "$work/spawn.dat" 2>&1)"
+expect "spawn: system() and a child program do not stop" "system=0 child=0" "$out"
+expect "spawn: one record (the child made none)" 1 "$(recs "$d")"
+
+py="$(command -v python3 || true)"
+case "$py" in
+"" | /usr/bin/* | /bin/* | /System/*) echo "# python3 test skipped: '${py:-no python3}'" ;;
+*)
+	d="$(newdir py)"
+	out="$(run count "$d" "$py" -c 'import os, subprocess, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)
+os.write(fd, b"x")
+os.fsync(fd)
+sys.exit(subprocess.call("exit 0", shell=True))' "$work/py.dat" 2>&1)"
+	expect "python3: subprocess with a shell does not stop" "" "$out"
+	if [ "$(recs "$d")" -ge 1 ]; then ok "python3: the record exists"; else bad "python3: the record exists"; fi
+	;;
+esac
+
+# 6c. O_SYNC and O_DSYNC flags, and the mode argument of open. The
+# kernel and the umask decide the final mode, so compare with a run
+# without the library.
+mkdir -p "$work/of"
+want_real="$("$prog" oflags "$work/of")"
+want_skip="$(printf '%s\n' "$want_real" | sed 's/sync=1/sync=0/g')"
+case "$want_real" in
+*sync=1*) ;;
+*) echo "# note: this system does not report O_SYNC in F_GETFL; only the mode is checked" ;;
+esac
+expect "off: O_SYNC kept, mode kept" "$want_real" "$(run off "" "$prog" oflags "$work/of")"
+d="$(newdir of-count)"
+expect "count: O_SYNC kept, mode kept" "$want_real" "$(run count "$d" "$prog" oflags "$work/of")"
+expect "count: 4 O_SYNC opens" 4 "$(calls_of "$d" open_sync)"
+expect "skip: O_SYNC removed, mode kept" "$want_skip" "$(run skip "$(newdir of-skip)" "$prog" oflags "$work/of")"
+
+# 6d. The report script with BSD tools and macOS records.
+table="$("$root/scripts/report.sh" "$work/all-count" 2>&1)"
+case "$table" in
+*fullfsync*barrierfsync*) ok "report: columns fullfsync and barrierfsync" ;;
+*) bad "report: columns fullfsync and barrierfsync" "$table" ;;
+esac
+case "$table" in
+*syncfs* | *sync_file_range*) bad "report: no Linux-only columns" "$table" ;;
+*) ok "report: no Linux-only columns" ;;
+esac
+# shellcheck disable=SC2016 # the backticks are Markdown
+if printf '%s\n' "$table" | grep -q '^| `synctest` | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 7 |'; then
+	ok "report: row for synctest"
+else
+	bad "report: row for synctest" "$table"
+fi
 
 # 7. The file: both slices, valid signature.
 archs="$(lipo -archs "$lib")"

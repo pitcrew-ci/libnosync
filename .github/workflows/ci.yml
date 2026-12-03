@@ -70,8 +70,13 @@ jobs:
         run: NOSYNC_LIB="$PWD/dist/libnosync-macos-universal.dylib" tests/run-macos.sh
 
   macos-limits:
+    name: macos-limits (${{ matrix.os }})
     needs: macos-build
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,6 +97,7 @@ jobs:
           clang -O2 -arch "$(uname -m)" -o build/synctest tests/synctest.c
           clang -O2 -arch "$(uname -m)" -o build/sqlitesync tests/sqlitesync.c -lsqlite3
           (cd tests/gosync && go build -o ../../build/gosync .)
+          (cd tests/gospawn && go build -o ../../build/gospawn .)
 
       - name: Assumption checks
         run: NOSYNC_LIB="$PWD/dist/libnosync-macos-universal.dylib" tests/limits-macos.sh

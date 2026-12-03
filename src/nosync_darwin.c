@@ -18,6 +18,7 @@
 //
 // Not wrapped: the $NOCANCEL variants and aio_fsync.
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -65,14 +66,67 @@ static const char *nosync_progname(void)
 		const void *replacee;                                      \
 	} nosync_interpose_##orig                                          \
 		__attribute__((section("__DATA,__interpose"))) = {         \
-		(const void *)(unsigned long)&repl,                        \
-		(const void *)(unsigned long)&orig                         \
+		(const void *)&repl,                        \
+		(const void *)&orig                         \
 	}
 
+static void nosync_ctor(void);
+
+// Return 1 when the two paths name the same file.
+static int same_path(const char *a, const char *b)
+{
+	char ra[PATH_MAX], rb[PATH_MAX];
+	if (strcmp(a, b) == 0)
+		return 1;
+	return realpath(a, ra) && realpath(b, rb) && strcmp(ra, rb) == 0;
+}
+
+// Remove the entry of this library from DYLD_INSERT_LIBRARIES. Then a
+// program that this program starts does not load the library. Some
+// system programs (for example /bin/sh) stop with an abort when they
+// load it. A forked child keeps the library, because the image is
+// already loaded. NOSYNC_INHERIT=1 keeps the variable as it is.
+static void nosync_drop_env(void)
+{
+	const char *inh = getenv("NOSYNC_INHERIT");
+	if (inh && strcmp(inh, "1") == 0)
+		return;
+	const char *v = getenv("DYLD_INSERT_LIBRARIES");
+	if (!v || !v[0])
+		return;
+	Dl_info info;
+	if (!dladdr((void *)&nosync_ctor, &info) || !info.dli_fname)
+		return;
+	char *copy = strdup(v);
+	char *out = malloc(strlen(v) + 1);
+	if (!copy || !out) {
+		free(copy);
+		free(out);
+		return;
+	}
+	out[0] = '\0';
+	size_t olen = 0;
+	char *save = NULL;
+	for (char *e = strtok_r(copy, ":", &save); e; e = strtok_r(NULL, ":", &save)) {
+		if (same_path(e, info.dli_fname))
+			continue;
+		olen += (size_t)sprintf(out + olen, "%s%s", olen ? ":" : "", e);
+	}
+	if (olen == 0)
+		unsetenv("DYLD_INSERT_LIBRARIES");
+	else
+		setenv("DYLD_INSERT_LIBRARIES", out, 1);
+	free(copy);
+	free(out);
+}
+
+// A wrapped call before this constructor runs sees MODE_OFF and passes
+// through. Thus the macOS file needs no init() function.
 __attribute__((constructor)) static void nosync_ctor(void)
 {
 	nosync_load_env();
 	pthread_atfork(NULL, NULL, atfork_child);
+	nosync_drop_env();
 }
 
 static int nosync_fsync(int fd)
@@ -91,6 +145,9 @@ static int nosync_fcntl(int fd, int cmd, ...)
 {
 	va_list ap;
 	va_start(ap, cmd);
+	// A command with no third argument makes this read 8 bytes that the
+	// caller did not set. This is safe: the value is not used then, and
+	// on arm64 and x86_64 the read stays in the frame of the caller.
 	long arg = va_arg(ap, long);
 	va_end(ap);
 	if (cmd == F_FULLFSYNC)
