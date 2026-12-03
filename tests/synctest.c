@@ -69,8 +69,14 @@ static const char *result(int r)
 	char *b = buf[i++ % 8];
 	if (r == 0)
 		snprintf(b, 32, "0");
+	else if (errno == EINVAL)
+		snprintf(b, 32, "EINVAL");
+	else if (errno == ESPIPE)
+		snprintf(b, 32, "ESPIPE");
+	else if (errno == EBADF)
+		snprintf(b, 32, "EBADF");
 	else
-		snprintf(b, 32, "%s", strerrorname_np(errno) ? strerrorname_np(errno) : "?");
+		snprintf(b, 32, "errno%d", errno);
 	return b;
 }
 

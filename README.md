@@ -29,8 +29,9 @@ The environment variable `NOSYNC_MODE` selects the mode.
 ## Record format
 
 Each record is a text file with the name `*.rec`. The first line is
-`nosync-record 1`. The next lines hold the program name and the number
-and time of the calls of each kind. The library maps the file into
+`nosync-record 1`. The next lines give `pid`, `mode` and `comm` (the
+program name). Then one line for each kind of call holds the number
+and the time of the calls. The library maps the file into
 memory and updates the numbers in place. A record stays readable when
 the process ends with `exec`, `_exit` or a kill.
 
@@ -86,8 +87,11 @@ The library works only for programs that call the libc functions.
 - Setuid programs ignore `LD_PRELOAD`.
 - `io_uring` sync operations do not go through libc. The library does
   not see them.
-- A glibc library in a musl process, or the reverse, does not load. The
-  loader refuses it, and the program runs without the library.
+- A musl library in a glibc process: the musl build has no dependency on
+  the musl libc, so the glibc loader loads it, and the library uses the
+  glibc functions of the process. The program runs. Use the file for the
+  libc of the target anyway. A glibc library in a musl process is not
+  tested.
 - A 32-bit program cannot load a 64-bit library.
 - `sudo` removes `LD_PRELOAD` from the environment.
 
