@@ -65,25 +65,31 @@ detail "csrutil: $(csrutil status 2>&1 | head -1)"
 
 # 1. A program that SIP protects ignores DYLD_INSERT_LIBRARIES.
 d="$(newdir sip)"
-run count "$d" /bin/sync
+run count "$d" /bin/sync > /dev/null 2>&1
+rc=$?
+detail "/bin/sync with the library: exit code $rc (134 means the program aborted)"
 n="$(recs "$d")"
 if [ "$n" = 0 ]; then say sip_program_ignores holds; else say sip_program_ignores "DOES NOT HOLD (records=$n)"; fi
 
 # 2. A protected shell removes DYLD_INSERT_LIBRARIES for its children.
 d="$(newdir sipshell)"
-run count "$d" /bin/bash -c "$prog all $work/sipshell.dat"
+run count "$d" /bin/bash -c "$prog all $work/sipshell.dat" > /dev/null 2>&1
+detail "/bin/bash child: exit code $?"
 n="$(recs "$d")"
 if [ "$n" = 0 ]; then say sip_shell_purges holds; else say sip_shell_purges "DOES NOT HOLD (records=$n)"; fi
 
 # 2b. Extra context, not in the plan: /usr/bin/env and /bin/sh.
 d="$(newdir sipenv)"
-run count "$d" /usr/bin/env "$prog" all "$work/sipenv.dat"
+run count "$d" /usr/bin/env "$prog" all "$work/sipenv.dat" > /dev/null 2>&1
+detail "/usr/bin/env: exit code $?"
 detail "/usr/bin/env child records=$(recs "$d")"
 d="$(newdir sipsh)"
-run count "$d" /bin/sh -c "$prog all $work/sipsh.dat"
+run count "$d" /bin/sh -c "$prog all $work/sipsh.dat" > /dev/null 2>&1
+detail "/bin/sh: exit code $?"
 detail "/bin/sh child records=$(recs "$d")"
 d="$(newdir sipzsh)"
-run count "$d" /bin/zsh -c "$prog all $work/sipzsh.dat"
+run count "$d" /bin/zsh -c "$prog all $work/sipzsh.dat" > /dev/null 2>&1
+detail "/bin/zsh: exit code $?"
 detail "/bin/zsh child records=$(recs "$d")"
 
 # 3. The SQLite in the shared cache calls the interposed fsync.
@@ -99,6 +105,11 @@ run count "$d" "$build/sqlitesync" "$work/sqlitefull.db" full
 n="$(calls_of "$d" fullfsync)"
 detail "sqlite fullfsync=ON: $(kinds_of "$d")"
 if [ "$n" -gt 0 ]; then say shared_cache_fullfsync holds; else say shared_cache_fullfsync "DOES NOT HOLD (fullfsync=$n)"; fi
+
+# 4b. Extra, not in the plan: does PRAGMA fullfsync reach the library as
+# F_BARRIERFSYNC?
+n="$(calls_of "$d" barrierfsync)"
+if [ "$n" -gt 0 ]; then say shared_cache_barrierfsync holds; else say shared_cache_barrierfsync "DOES NOT HOLD (barrierfsync=$n)"; fi
 
 # 5. Go calls F_FULLFSYNC for File.Sync through the interposed fcntl.
 if [ "$have_go" = 1 ]; then
