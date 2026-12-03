@@ -5,7 +5,8 @@ name: release
 # libnosync-{glibc,musl}-{x86_64,aarch64}.so and
 # libnosync-macos-universal.dylib. It tests the macOS file on arm64 and
 # on x86_64. Then it writes the SHA-256 files, adds a build provenance
-# attestation and makes a release.
+# attestation and makes a release. A macOS job checks the SHA-256 files
+# before the release is made.
 #
 # A dry run (workflow_dispatch) does everything except the attestation
 # and the release. Then a macOS job checks the SHA-256 files with
@@ -83,14 +84,10 @@ jobs:
       - name: Tests of the x86_64 slice
         run: NOSYNC_LIB="$PWD/dist/libnosync-macos-universal.dylib" tests/run-macos.sh
 
-  release:
+  package:
     needs: [build, build-macos, test-macos-intel]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -114,23 +111,8 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      - if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/libnosync-*.so
-            dist/libnosync-*.dylib
-
-      - name: Create the release
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG"
-
   verify-macos:
-    needs: release
+    needs: package
     runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
@@ -145,3 +127,31 @@ jobs:
           ls -l
           for f in libnosync-*.sha256; do shasum -a 256 -c "$f"; done
           shasum -a 256 -c SHA256SUMS
+
+  release:
+    needs: [package, verify-macos]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/libnosync-*.so
+            dist/libnosync-*.dylib
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG"

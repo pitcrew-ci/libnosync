@@ -66,21 +66,22 @@ mkdir -p "$work"
 detail "os: $(sw_vers -productVersion) $(uname -m)"
 detail "csrutil: $(csrutil status 2>&1 | head -1)"
 
-# first_line FILE: the first line of a file, cut to 300 characters.
+# first_line FILE: the first line of a file, cut to 700 characters.
 first_line() { head -n 1 "$1" | cut -c 1-700; }
 
-# 1. A program that SIP protects. The plan said "ignores". The first
-# runs showed that such a program stops with exit code 134. The line
-# "holds" needs exit code 0 and no record.
+# 1. A system program. The cause of the result is the architecture, not
+# SIP: on Apple silicon the system programs are arm64e programs, and the
+# library has no arm64e slice. Such a program can stop with exit code
+# 134. The line "holds" needs exit code 0 and no record.
 d="$(newdir sip)"
 run count "$d" /bin/sync > /dev/null 2> "$work/sip.err"
 rc=$?
 n="$(recs "$d")"
 detail "/bin/sync with the library: exit code $rc, first stderr line: $(first_line "$work/sip.err")"
 if [ "$rc" = 0 ] && [ "$n" = 0 ]; then
-	say sip_program_ignores holds
+	say system_program_loads holds
 else
-	say sip_program_ignores "DOES NOT HOLD (exit=$rc, records=$n)"
+	say system_program_loads "DOES NOT HOLD (exit=$rc, records=$n)"
 fi
 
 # 1b. The architectures and the signature flags of the system programs.
@@ -90,18 +91,17 @@ for f in /bin/sync /bin/sh /bin/bash /bin/zsh /usr/bin/env; do
 done
 detail "library archs: $(lipo -archs "$lib")"
 
-# 2. A shell and its child. The plan said that a protected shell removes
-# DYLD_INSERT_LIBRARIES for its children. The line "holds" needs no
-# record.
+# 2. A shell and its child. The line "holds" needs no record, that is,
+# the child of the shell does not get the library.
 d="$(newdir sipshell)"
 run count "$d" /bin/bash -c "$prog all $work/sipshell.dat" > /dev/null 2> "$work/sipshell.err"
 rc=$?
 n="$(recs "$d")"
 detail "/bin/bash child: exit code $rc, first stderr line: $(first_line "$work/sipshell.err")"
 if [ "$rc" = 0 ] && [ "$n" = 0 ]; then
-	say sip_shell_purges holds
+	say shell_child_gets_library holds
 else
-	say sip_shell_purges "DOES NOT HOLD (exit=$rc, records=$n)"
+	say shell_child_gets_library "DOES NOT HOLD (exit=$rc, records=$n)"
 fi
 
 # 2b. Extra context: other system programs that start a child.
@@ -129,7 +129,7 @@ done
 
 # 2c. The library removes its own entry from DYLD_INSERT_LIBRARIES. A
 # child of the program then starts without the library, and /bin/sh
-# does not stop. NOSYNC_INHERIT=1 keeps the entry.
+# does not stop. NOSYNC_INHERIT=N keeps the entry for N more programs.
 d="$(newdir spawn)"
 out="$(run count "$d" "$prog" spawn "$work/spawn.dat" 2>&1)"
 detail "spawn: $out, records=$(recs "$d")"
@@ -190,7 +190,7 @@ case "$py" in
 "" | /usr/bin/* | /bin/* | /System/*) say python_launcher_keeps_library "skipped (python3: ${py:-none})" ;;
 *)
 	real_py="$("$py" -c 'import os, sys; print(os.path.realpath(sys.executable))' 2> /dev/null || echo "$py")"
-	pycode='import os, sys
+	pycode='import os, subprocess, sys
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)
 os.write(fd, b"x")
 os.fsync(fd)'
@@ -201,6 +201,26 @@ os.fsync(fd)'
 	NOSYNC_INHERIT=1 run count "$d" "$real_py" -c "$pycode" "$work/pyinherit.dat" > /dev/null 2>&1
 	detail "python3 $real_py: records=$n; with NOSYNC_INHERIT=1 records=$(recs "$d")"
 	if [ "$n" -ge 1 ]; then say python_launcher_keeps_library holds; else say python_launcher_keeps_library "DOES NOT HOLD (records=$n)"; fi
+	;;
+esac
+
+# 5d. NOSYNC_INHERIT=1 reaches the real interpreter behind a launcher
+# (one more program). The children of the interpreter start without the
+# library. The line "holds" needs exactly one record and exit code 0.
+case "$py" in
+"" | /usr/bin/* | /bin/* | /System/*) say inherit_one_level "skipped (python3: ${py:-none})" ;;
+*)
+	d="$(newdir pyone)"
+	NOSYNC_INHERIT=1 run count "$d" "$real_py" -c "$pycode
+sys.exit(subprocess.call('exit 0', shell=True))" "$work/pyone.dat" > /dev/null 2> "$work/pyone.err"
+	rc=$?
+	n="$(recs "$d")"
+	detail "python3 with NOSYNC_INHERIT=1 and a shell child: exit code $rc, records=$n, first stderr line: $(first_line "$work/pyone.err")"
+	if [ "$rc" = 0 ] && [ "$n" = 1 ]; then
+		say inherit_one_level holds
+	else
+		say inherit_one_level "DOES NOT HOLD (exit=$rc, records=$n)"
+	fi
 	;;
 esac
 

@@ -108,6 +108,26 @@ out="$(run count "$d" "$prog" spawn "$work/spawn.dat" 2>&1)"
 expect "spawn: system() and a child program do not stop" "system=0 child=0" "$out"
 expect "spawn: one record (the child made none)" 1 "$(recs "$d")"
 
+# NOSYNC_INHERIT=0 removes the entry, as the default does.
+d="$(newdir spawn0)"
+out="$(NOSYNC_INHERIT=0 run count "$d" "$prog" spawn "$work/spawn0.dat" 2>&1)"
+expect "spawn: NOSYNC_INHERIT=0 removes the entry" "system=0 child=0" "$out"
+expect "spawn: NOSYNC_INHERIT=0 gives one record" 1 "$(recs "$d")"
+
+# A second entry in DYLD_INSERT_LIBRARIES stays in the variable (N4).
+# The copy is a second file with the same content.
+copy="$work/libnosync-copy.dylib"
+cp "$lib" "$copy"
+d="$(newdir spawn2)"
+out="$(DYLD_INSERT_LIBRARIES="$lib:$copy" NOSYNC_MODE=count NOSYNC_DIR="$d" "$prog" spawn "$work/spawn2.dat" 2>&1)"
+expect "spawn: a second library entry does not stop the children" "system=0 child=0" "$out"
+
+# The clobber mode (N5): the copy code at init keeps the records right.
+d="$(newdir clobber)"
+run count "$d" "$prog" clobber "$work/clobber.dat"
+expect "clobber: two records in NOSYNC_DIR" 2 "$(recs "$d")"
+expect "clobber: per-record fsync counts" "1 2" "$(find "$d" -name '*.rec' -exec awk '$1 == "fsync" { print $2 + 0 }' {} + | sort -n | paste -sd' ')"
+
 # A launcher (for example the python3 of a framework) can start the real
 # interpreter with exec. The library removes its entry before that exec.
 # Thus the test starts the real interpreter.

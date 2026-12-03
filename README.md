@@ -93,23 +93,29 @@ The library works for the program that you start. A program that this
 program starts does not get the library. At load time the library
 removes its own entry from `DYLD_INSERT_LIBRARIES`, so `system()`,
 `posix_spawn()` and `exec` start their children without it. A forked
-child keeps the library. `NOSYNC_INHERIT=1` keeps the entry. Then a
-system program such as `/bin/sh` can stop (see below). Do not start
-`make` or a shell script this way: the library does not reach the
-programs that they start.
+child keeps the library. Do not start `make` or a shell script this
+way: the library does not reach the programs that they start.
+
+A launcher starts the real program with `exec`. The real program then
+has no library. The `python3` of Homebrew is a launcher.
+`NOSYNC_INHERIT=1` keeps the library for one more program. The value is
+a count from 1 to 8. Each program that loads the library lowers it by
+one. A system program such as `/bin/sh` can stop when it gets the
+library (see below).
 
 Limits:
 
-- A program that System Integrity Protection protects does not get
-  the library. `/bin/sync`, `/usr/bin/env` and `/bin/sh` are examples.
-  Measured on a GitHub runner (macOS 15, arm64, SIP off): each of these
-  programs stops with exit code 134 (abort) when you insert the library.
-  With SIP on, the loader is expected to ignore the variable. This was
-  not measured.
-- On the same runner, `/bin/bash` and `/bin/zsh` passed the variable to
-  their child programs. Do not depend on a shell to remove it. Start the
-  target program directly. Use the Bash form `VAR=value program`. Do not
-  use `env VAR=value program`.
+- On Apple silicon the system programs are `arm64e` programs. The
+  library has no `arm64e` slice. Some of them stop with exit code 134
+  when you insert the library (`/bin/sync` and `/usr/bin/env`; `/bin/sh`
+  on macOS 15). On an Intel Mac they load the library. This was
+  measured on three GitHub runners: `macos-15`, `macos-26` and
+  `macos-15-intel`. SIP was off on all of them. A Mac with SIP on is not
+  measured.
+- `/bin/bash` and `/bin/zsh` can pass the variable to their child
+  programs. Do not depend on a shell to remove it. Start the target
+  program directly. Use the Bash form `VAR=value program`. Do not use
+  `env VAR=value program`.
 - A program with the hardened runtime and no entitlement for library
   injection ignores `DYLD_INSERT_LIBRARIES`.
 - Do not set `DYLD_INSERT_LIBRARIES` for the whole session. Set it for

@@ -85,12 +85,24 @@ static int same_path(const char *a, const char *b)
 // program that this program starts does not load the library. Some
 // system programs (for example /bin/sh) stop with an abort when they
 // load it. A forked child keeps the library, because the image is
-// already loaded. NOSYNC_INHERIT=1 keeps the variable as it is.
+// already loaded.
+//
+// NOSYNC_INHERIT is a count. A value N from 1 to 8 keeps the variable
+// and sets NOSYNC_INHERIT to N-1. Thus the library reaches N more
+// programs. Each other value (0, empty, not a number, more than 8)
+// removes the entry.
 static void nosync_drop_env(void)
 {
 	const char *inh = getenv("NOSYNC_INHERIT");
-	if (inh && strcmp(inh, "1") == 0)
-		return;
+	if (inh && inh[0]) {
+		char *end = NULL;
+		long n = strtol(inh, &end, 10);
+		if (*end == '\0' && n >= 1 && n <= 8) {
+			char next[2] = { (char)('0' + (n - 1)), '\0' };
+			setenv("NOSYNC_INHERIT", next, 1);
+			return;
+		}
+	}
 	const char *v = getenv("DYLD_INSERT_LIBRARIES");
 	if (!v || !v[0])
 		return;
