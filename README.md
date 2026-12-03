@@ -1,0 +1,115 @@
+# libnosync
+
+A small preload library for Linux. It skips or counts `fsync` and other
+sync calls in the programs that you start with it.
+
+Many tools call `fsync` to make data safe from a power loss: package
+managers, databases, compilers, `git`. A CI machine is deleted after
+the job, so this safety often has no value there. Each call can wait
+for the disk for milliseconds.
+
+## Modes
+
+The environment variable `NOSYNC_MODE` selects the mode.
+
+| Value | Effect |
+|---|---|
+| `skip` | The sync calls return at once. The open calls remove `O_SYNC` and `O_DSYNC` from the flags. |
+| `count` | The sync calls run as usual. The library counts each call and its time. |
+| `off` | Any other value, or not set. The library does nothing. |
+
+## Environment interface
+
+- `NOSYNC_MODE`: `skip`, `count` or `off`.
+- `NOSYNC_DIR`: a directory for the record files. When it is set and the
+  mode is `skip` or `count`, each process writes one record file there.
+  When the directory does not exist or is not writable, the process
+  runs and writes no record. The library prints no error.
+
+## Record format
+
+Each record is a text file with the name `*.rec`. The first line is
+`nosync-record 1`. The next lines hold the program name and the number
+and time of the calls of each kind. The library maps the file into
+memory and updates the numbers in place. A record stays readable when
+the process ends with `exec`, `_exit` or a kill.
+
+`scripts/report.sh RECORD_DIR [MAX_ROWS]` sums the records by program
+name and prints a Markdown table.
+
+## Release files
+
+Each release has four library files. Each file has a `.sha256` file in
+`sha256sum` format. The file `SHA256SUMS` lists all four.
+
+- `libnosync-glibc-x86_64.so`
+- `libnosync-glibc-aarch64.so`
+- `libnosync-musl-x86_64.so`
+- `libnosync-musl-aarch64.so`
+
+The glibc files are built in Ubuntu 22.04 (glibc 2.35). They load on
+that release and on newer ones. The musl files are built in Alpine.
+
+## Use
+
+Download the file for your libc and CPU. Check the SHA-256 sum. Then
+set `LD_PRELOAD`:
+
+```sh
+sha256sum -c libnosync-glibc-x86_64.so.sha256
+LD_PRELOAD=$PWD/libnosync-glibc-x86_64.so NOSYNC_MODE=skip make test
+```
+
+To count the calls and show a table:
+
+```sh
+mkdir -p /tmp/rec
+LD_PRELOAD=$PWD/libnosync-glibc-x86_64.so NOSYNC_MODE=count NOSYNC_DIR=/tmp/rec make test
+scripts/report.sh /tmp/rec
+```
+
+## Safety
+
+- In `skip` mode the data stays in memory until the kernel writes it.
+  When the machine stops without a clean shutdown, recent writes can be
+  lost. Do not use `skip` for data that must survive the job.
+- A setuid program: the loader ignores `LD_PRELOAD`. Nothing breaks, and
+  the library has no effect. There is no automatic test for this.
+
+## Blind spots
+
+The library works only for programs that call the libc functions.
+
+- Static binaries do not load preload libraries. They run normally and
+  make no record. Go programs make system calls directly, so the
+  library has no effect on them.
+- Setuid programs ignore `LD_PRELOAD`.
+- `io_uring` sync operations do not go through libc. The library does
+  not see them.
+- A glibc library in a musl process, or the reverse, does not load. The
+  loader refuses it, and the program runs without the library.
+- A 32-bit program cannot load a 64-bit library.
+- `sudo` removes `LD_PRELOAD` from the environment.
+
+## Development
+
+- `tests/run.sh` builds the library and a test program, and checks each
+  mode. Set `NOSYNC_TEST_DIR` to a directory on a real disk. On tmpfs,
+  `fsync` costs nothing, and the time check is not done.
+- `tests/libc-mismatch.sh` checks a musl library in a glibc process and
+  a static program.
+- `tests/bench.sh [ROWS]` runs a `sqlite3` benchmark.
+- `scripts/build.sh OUTPUT.so` builds the library. `CC` and `CFLAGS`
+  change the compiler and the flags.
+- `scripts/build-in-docker.sh LIBC ARCH OUTDIR` builds in a container.
+  `LIBC` is `glibc` or `musl`. `ARCH` is `x86_64` or `aarch64`.
+
+## Credits
+
+This library builds on the idea of libeatmydata by Stewart Smith and of
+nosync by Mikolaj Izdebski. It is an independent implementation. It
+shares no code with them.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

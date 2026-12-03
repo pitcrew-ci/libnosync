@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// A test program for the nosync library. tests/run.sh runs it with
+// and without the library. Each subcommand prints one or more lines
+// that the script compares.
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static void die(const char *what)
+{
+	perror(what);
+	exit(2);
+}
+
+static double now_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+static int open_rw(const char *path)
+{
+	int fd = open(path, O_RDWR | O_CREAT, 0644);
+	if (fd < 0)
+		die(path);
+	return fd;
+}
+
+static void write_block(int fd, off_t off)
+{
+	char buf[4096];
+	memset(buf, 'x', sizeof(buf));
+	if (pwrite(fd, buf, sizeof(buf), off) != (ssize_t)sizeof(buf))
+		die("pwrite");
+}
+
+// loop PATH N: write one block and call fsync, N times. Print the time
+// in milliseconds.
+static int cmd_loop(const char *path, int n)
+{
+	int fd = open_rw(path);
+	double t0 = now_ms();
+	for (int i = 0; i < n; i++) {
+		write_block(fd, (off_t)i * 4096);
+		if (fsync(fd) != 0)
+			die("fsync");
+	}
+	printf("%.0f\n", now_ms() - t0);
+	close(fd);
+	return 0;
+}
+
+static const char *result(int r)
+{
+	static char buf[8][32];
+	static int i;
+	char *b = buf[i++ % 8];
+	if (r == 0)
+		snprintf(b, 32, "0");
+	else
+		snprintf(b, 32, "%s", strerrorname_np(errno) ? strerrorname_np(errno) : "?");
+	return b;
+}
+
+// errors: call the sync functions on a pipe and on a bad descriptor.
+// The real functions fail on a pipe. In skip mode they return 0. With a
+// bad descriptor they fail with EBADF in all modes.
+static int cmd_errors(void)
+{
+	int p[2];
+	if (pipe(p) != 0)
+		die("pipe");
+	printf("pipe fsync=%s", result(fsync(p[1])));
+	printf(" fdatasync=%s", result(fdatasync(p[1])));
+	printf(" sync_file_range=%s\n", result(sync_file_range(p[1], 0, 0, SYNC_FILE_RANGE_WRITE)));
+	printf("badfd fsync=%s", result(fsync(-1)));
+	printf(" fdatasync=%s", result(fdatasync(-1)));
+	printf(" syncfs=%s", result(syncfs(-1)));
+	printf(" sync_file_range=%s\n", result(sync_file_range(-1, 0, 0, 0)));
+	return 0;
+}
+
+// all PATH: call each wrapped function one time.
+static int cmd_all(const char *path)
+{
+	int fd = open_rw(path);
+	write_block(fd, 0);
+	if (fsync(fd) != 0)
+		die("fsync");
+	if (fdatasync(fd) != 0)
+		die("fdatasync");
+	sync();
+	if (syncfs(fd) != 0)
+		die("syncfs");
+	void *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (m == MAP_FAILED)
+		die("mmap");
+	((char *)m)[0] = 'y';
+	if (msync(m, 4096, MS_SYNC) != 0)
+		die("msync");
+	if (msync(m, 4096, MS_ASYNC) != 0) // not counted
+		die("msync async");
+	munmap(m, 4096);
+	if (sync_file_range(fd, 0, 4096, SYNC_FILE_RANGE_WRITE) != 0)
+		die("sync_file_range");
+	close(fd);
+	fd = open(path, O_WRONLY | O_SYNC);
+	if (fd < 0)
+		die("open O_SYNC");
+	close(fd);
+	return 0;
+}
+
+static void show_fd(const char *label, int fd)
+{
+	struct stat st;
+	int fl = fcntl(fd, F_GETFL);
+	if (fl < 0 || fstat(fd, &st) != 0)
+		die("fcntl/fstat");
+	printf("%s sync=%d dsync=%d mode=%04o\n", label,
+	       (fl & O_SYNC) == O_SYNC, (fl & O_DSYNC) == O_DSYNC,
+	       (unsigned)(st.st_mode & 07777));
+	close(fd);
+}
+
+// oflags DIR: open new files with O_SYNC or O_DSYNC and a mode. Print
+// the flags that the kernel keeps and the mode of the file.
+static int cmd_oflags(const char *dir)
+{
+	char p[4096];
+	int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+	if (dfd < 0)
+		die(dir);
+	umask(0);
+
+	snprintf(p, sizeof(p), "%s/o1", dir);
+	unlink(p);
+	show_fd("open", open(p, O_WRONLY | O_CREAT | O_SYNC, 0640));
+
+	unlink(p);
+	show_fd("open-dsync", open(p, O_WRONLY | O_CREAT | O_DSYNC, 0604));
+
+	unlinkat(dfd, "o2", 0);
+	show_fd("openat", openat(dfd, "o2", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0751));
+
+	// No O_CREAT: the program passes no mode argument.
+	show_fd("open-nocreat", open(p, O_RDONLY | O_SYNC));
+	close(dfd);
+	return 0;
+}
+
+// fork PATH: the parent calls fsync one time. The child calls it two
+// times and ends with _exit(). Each process must have its own record.
+static int cmd_fork(const char *path)
+{
+	int fd = open_rw(path);
+	write_block(fd, 0);
+	fsync(fd);
+	pid_t pid = fork();
+	if (pid < 0)
+		die("fork");
+	if (pid == 0) {
+		fsync(fd);
+		fsync(fd);
+		_exit(0);
+	}
+	int st;
+	waitpid(pid, &st, 0);
+	return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : 1;
+}
+
+static const char *thr_path;
+static int thr_n;
+
+static void *thr_main(void *arg)
+{
+	char p[4096];
+	snprintf(p, sizeof(p), "%s.%ld", thr_path, (long)arg);
+	int fd = open_rw(p);
+	for (int i = 0; i < thr_n; i++) {
+		write_block(fd, 0);
+		fdatasync(fd);
+	}
+	close(fd);
+	return NULL;
+}
+
+// threads PATH T N: T threads call fdatasync N times each.
+static int cmd_threads(const char *path, int t, int n)
+{
+	pthread_t th[64];
+	if (t > 64)
+		t = 64;
+	thr_path = path;
+	thr_n = n;
+	for (long i = 0; i < t; i++)
+		pthread_create(&th[i], NULL, thr_main, (void *)i);
+	for (int i = 0; i < t; i++)
+		pthread_join(th[i], NULL);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc >= 4 && strcmp(argv[1], "loop") == 0)
+		return cmd_loop(argv[2], atoi(argv[3]));
+	if (argc >= 2 && strcmp(argv[1], "errors") == 0)
+		return cmd_errors();
+	if (argc >= 3 && strcmp(argv[1], "all") == 0)
+		return cmd_all(argv[2]);
+	if (argc >= 3 && strcmp(argv[1], "oflags") == 0)
+		return cmd_oflags(argv[2]);
+	if (argc >= 3 && strcmp(argv[1], "fork") == 0)
+		return cmd_fork(argv[2]);
+	if (argc >= 5 && strcmp(argv[1], "threads") == 0)
+		return cmd_threads(argv[2], atoi(argv[3]), atoi(argv[4]));
+	fprintf(stderr, "usage: synctest loop|errors|all|oflags|fork|threads ...\n");
+	return 2;
+}
