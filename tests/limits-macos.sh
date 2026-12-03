@@ -32,6 +32,18 @@ calls_of() { # DIR KIND
 recs() { find "$1" -name '*.rec' | wc -l | tr -d ' '; }
 newdir() { rm -rf "${work:?}/${1:?}"; mkdir -p "$work/$1"; echo "$work/$1"; }
 
+# detail LINE: print a line of context. It is not an assumption check.
+detail() {
+	echo "DETAIL $1"
+	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- DETAIL $1" >> "$GITHUB_STEP_SUMMARY"; fi
+}
+# kinds_of DIR: all call counts of a record directory in one line.
+kinds_of() {
+	find "$1" -name '*.rec' -exec cat {} + 2>/dev/null |
+		awk '$1 ~ /^(fsync|fdatasync|sync|msync|open_sync|fullfsync|barrierfsync)$/ { c[$1] += $2 }
+		END { for (k in c) printf "%s=%d ", k, c[k]; print "" }' | tr ' ' '\n' | sort | tr '\n' ' '
+}
+
 mkdir -p "$build"
 if [ -z "${NOSYNC_LIB:-}" ]; then "$root/scripts/build-macos.sh" "$lib" > /dev/null || exit 1; fi
 if [ ! -x "$prog" ]; then clang -O2 -arch "$(uname -m)" -o "$prog" "$root/tests/synctest.c" || exit 1; fi
@@ -48,6 +60,9 @@ fi
 rm -rf "$work"
 mkdir -p "$work"
 
+detail "os: $(sw_vers -productVersion) $(uname -m)"
+detail "csrutil: $(csrutil status 2>&1 | head -1)"
+
 # 1. A program that SIP protects ignores DYLD_INSERT_LIBRARIES.
 d="$(newdir sip)"
 run count "$d" /bin/sync
@@ -60,16 +75,29 @@ run count "$d" /bin/bash -c "$prog all $work/sipshell.dat"
 n="$(recs "$d")"
 if [ "$n" = 0 ]; then say sip_shell_purges holds; else say sip_shell_purges "DOES NOT HOLD (records=$n)"; fi
 
+# 2b. Extra context, not in the plan: /usr/bin/env and /bin/sh.
+d="$(newdir sipenv)"
+run count "$d" /usr/bin/env "$prog" all "$work/sipenv.dat"
+detail "/usr/bin/env child records=$(recs "$d")"
+d="$(newdir sipsh)"
+run count "$d" /bin/sh -c "$prog all $work/sipsh.dat"
+detail "/bin/sh child records=$(recs "$d")"
+d="$(newdir sipzsh)"
+run count "$d" /bin/zsh -c "$prog all $work/sipzsh.dat"
+detail "/bin/zsh child records=$(recs "$d")"
+
 # 3. The SQLite in the shared cache calls the interposed fsync.
 d="$(newdir sqlite)"
 run count "$d" "$build/sqlitesync" "$work/sqlite.db"
 n="$(calls_of "$d" fsync)"
+detail "sqlite default: $(kinds_of "$d")"
 if [ "$n" -gt 0 ]; then say shared_cache_fsync holds; else say shared_cache_fsync "DOES NOT HOLD (fsync=$n)"; fi
 
 # 4. With PRAGMA fullfsync, the SQLite calls the interposed fcntl.
 d="$(newdir sqlitefull)"
 run count "$d" "$build/sqlitesync" "$work/sqlitefull.db" full
 n="$(calls_of "$d" fullfsync)"
+detail "sqlite fullfsync=ON: $(kinds_of "$d")"
 if [ "$n" -gt 0 ]; then say shared_cache_fullfsync holds; else say shared_cache_fullfsync "DOES NOT HOLD (fullfsync=$n)"; fi
 
 # 5. Go calls F_FULLFSYNC for File.Sync through the interposed fcntl.
