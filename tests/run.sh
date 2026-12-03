@@ -102,6 +102,28 @@ run count "$d" "$prog" fork "$work/fork.dat"
 expect "fork: two records" 2 "$(recs "$d")"
 expect "fork: per-record fsync counts" "1 2" "$(find "$d" -name '*.rec' -exec awk '$1 == "fsync" { print $2 + 0 }' {} + | sort -n | paste -sd' ')"
 
+# 4b. The process overwrites its argument and environment area after
+# the library loaded (the process title code of PostgreSQL does this).
+# The records must still go to NOSYNC_DIR and must name the program.
+d="$(newdir clobber)"
+run count "$d" "$prog" clobber "$work/clobber.dat"
+expect "clobber: two records in NOSYNC_DIR" 2 "$(recs "$d")"
+expect "clobber: per-record fsync counts" "1 2" "$(find "$d" -name '*.rec' -exec awk '$1 == "fsync" { print $2 + 0 }' {} + | sort -n | paste -sd' ')"
+expect "clobber: comm is kept in both records" "comm synctest
+comm synctest" "$(grep -h '^comm' "$d"/*.rec)"
+expect "clobber: no record outside NOSYNC_DIR" 0 "$(find "$work" -maxdepth 1 -name '*.rec' | wc -l | tr -d ' ')"
+
+# 4c. A NOSYNC_DIR that is too long: one line on stderr, no record,
+# and the program runs on. The library never uses a truncated path.
+long="$work/$(printf 'd%.0s' $(seq 1 5000))"
+before="$(recs "$work")"
+out="$(run count "$long" "$prog" all "$work/all.dat" 2>&1)"; rc=$?
+expect "long NOSYNC_DIR: exit 0" 0 "$rc"
+# Each process that loads the library (timeout and the program) writes the line one time.
+expect "long NOSYNC_DIR: one stderr line for each process" "nosync: NOSYNC_DIR is too long; no records
+nosync: NOSYNC_DIR is too long; no records" "$out"
+expect "long NOSYNC_DIR: no record" "$before" "$(recs "$work")"
+
 # 5. Threads: no lost counts.
 d="$(newdir threads)"
 run count "$d" "$prog" threads "$work/thr.dat" 8 50
