@@ -102,10 +102,11 @@ expect "threads: 8 x 50 fdatasync calls" 400 "$(calls_of "$d" fdatasync)"
 
 # 7. The file: both slices, valid signature.
 archs="$(lipo -archs "$lib")"
-case " $archs " in
-*" arm64 "*" x86_64 "* | *" x86_64 "*" arm64 "*) ok "library has arm64 and x86_64 ($archs)" ;;
-*) bad "library has arm64 and x86_64" "$archs" ;;
-esac
+if printf '%s\n' "$archs" | grep -qw arm64 && printf '%s\n' "$archs" | grep -qw x86_64; then
+	ok "library has arm64 and x86_64 ($archs)"
+else
+	bad "library has arm64 and x86_64" "$archs"
+fi
 if codesign -v "$lib" 2> /dev/null; then ok "codesign -v exits 0"; else bad "codesign -v exits 0"; fi
 
 echo "# $pass passed, $fail failed"
