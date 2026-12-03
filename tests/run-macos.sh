@@ -126,7 +126,13 @@ expect "spawn: a second library entry does not stop the children" "system=0 chil
 d="$(newdir clobber)"
 run count "$d" "$prog" clobber "$work/clobber.dat"
 expect "clobber: two records in NOSYNC_DIR" 2 "$(recs "$d")"
-expect "clobber: per-record fsync counts" "1 2" "$(find "$d" -name '*.rec' -exec awk '$1 == "fsync" { print $2 + 0 }' {} + | sort -n | paste -sd' ')"
+per_rec=""
+for f in "$d"/*.rec; do
+	per_rec="$per_rec$(awk '$1 == "fsync" { print $2 + 0 }' "$f")
+"
+done
+expect "clobber: per-record fsync counts" "1 2" "$(printf '%s' "$per_rec" | sort -n | tr '\n' ' ' | sed 's/ $//')"
+expect "clobber: three fsync calls in all" 3 "$(calls_of "$d" fsync)"
 
 # A launcher (for example the python3 of a framework) can start the real
 # interpreter with exec. The library removes its entry before that exec.
