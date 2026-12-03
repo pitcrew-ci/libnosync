@@ -118,6 +118,15 @@ child_probe env /usr/bin/env "$prog" all "$work/env.dat"
 child_probe sh /bin/sh -c "$prog all $work/sh.dat"
 child_probe zsh /bin/zsh -c "$prog all $work/zsh.dat"
 
+# 2b2. Did the shell load the library? The library removes its entry
+# from the environment when it loads. The text "unset" means that it
+# loaded. A path means that the shell ignored the variable.
+for sh in /bin/bash /bin/zsh /bin/sh; do
+	# shellcheck disable=SC2016 # the shell under test expands the variable
+	out="$(DYLD_INSERT_LIBRARIES="$lib" NOSYNC_MODE=count "$sh" -c 'echo ${DYLD_INSERT_LIBRARIES:-unset}' 2>&1 | head -n 1 | cut -c 1-200)"
+	detail "$sh sees DYLD_INSERT_LIBRARIES: $out"
+done
+
 # 2c. The library removes its own entry from DYLD_INSERT_LIBRARIES. A
 # child of the program then starts without the library, and /bin/sh
 # does not stop. NOSYNC_INHERIT=1 keeps the entry.
@@ -127,10 +136,11 @@ detail "spawn: $out, records=$(recs "$d")"
 d="$(newdir inherit)"
 out="$(NOSYNC_INHERIT=1 run count "$d" "$prog" spawn "$work/inherit.dat" 2>&1)"
 detail "spawn with NOSYNC_INHERIT=1: $out, records=$(recs "$d")"
-case "$out" in
-"system=0 "*) say inherit_stops_sh "DOES NOT HOLD ($out)" ;;
-*) say inherit_stops_sh holds ;;
-esac
+if printf '%s\n' "$out" | grep -q '^system=0 '; then
+	say inherit_stops_sh "DOES NOT HOLD ($(printf '%s' "$out" | tr '\n' ' ' | cut -c 1-200))"
+else
+	say inherit_stops_sh holds
+fi
 
 # 3. The SQLite in the shared cache calls the interposed fsync.
 d="$(newdir sqlite)"

@@ -108,7 +108,15 @@ out="$(run count "$d" "$prog" spawn "$work/spawn.dat" 2>&1)"
 expect "spawn: system() and a child program do not stop" "system=0 child=0" "$out"
 expect "spawn: one record (the child made none)" 1 "$(recs "$d")"
 
+# A launcher (for example the python3 of a framework) can start the real
+# interpreter with exec. The library removes its entry before that exec.
+# Thus the test starts the real interpreter.
 py="$(command -v python3 || true)"
+if [ -n "$py" ]; then
+	real_py="$("$py" -c 'import os, sys; print(os.path.realpath(sys.executable))' 2> /dev/null || true)"
+	echo "# python3: $py, interpreter: ${real_py:-unknown}"
+	if [ -n "$real_py" ]; then py="$real_py"; fi
+fi
 case "$py" in
 "" | /usr/bin/* | /bin/* | /System/*) echo "# python3 test skipped: '${py:-no python3}'" ;;
 *)
@@ -119,7 +127,16 @@ os.write(fd, b"x")
 os.fsync(fd)
 sys.exit(subprocess.call("exit 0", shell=True))' "$work/py.dat" 2>&1)"
 	expect "python3: subprocess with a shell does not stop" "" "$out"
-	if [ "$(recs "$d")" -ge 1 ]; then ok "python3: the record exists"; else bad "python3: the record exists"; fi
+	flags="$(codesign -dv "$py" 2>&1 | grep -E '^CodeDirectory' || true)"
+	echo "# python3 signature: $flags"
+	if [ "$(recs "$d")" -ge 1 ]; then
+		ok "python3: the record exists"
+	else
+		case "$flags" in
+		*runtime*) echo "# python3 has the hardened runtime: it ignores DYLD_INSERT_LIBRARIES; no record check" ;;
+		*) bad "python3: the record exists" "$flags" ;;
+		esac
+	fi
 	;;
 esac
 
