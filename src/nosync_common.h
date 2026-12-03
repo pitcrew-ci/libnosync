@@ -43,10 +43,37 @@ static int nosync_real_open(const char *path, int flags, mode_t mode);
 // The short name of the program.
 static const char *nosync_progname(void);
 
-static int mode;           // enum mode
-static const char *recdir; // NOSYNC_DIR, or NULL
+static int mode; // enum mode
+// Private copies of NOSYNC_DIR and of the program name. A program can
+// overwrite its environment and argument area after the library loaded
+// (PostgreSQL does this for the process title). Thus the library must
+// not keep a pointer into that area. It copies the strings at init and
+// uses only the copies. REC_DIR_MAX leaves room for the file name, so
+// that the full path always fits in PATH_MAX.
+#define REC_DIR_MAX (PATH_MAX - 64)
+#define COMM_MAX 64
+static char recdir_buf[REC_DIR_MAX];
+static const char *recdir; // NULL, or recdir_buf
+static char comm_buf[COMM_MAX];
 
-// Read NOSYNC_MODE and NOSYNC_DIR.
+// Copy the program name into comm_buf. Replace spaces, control
+// characters and '|' with '_', so that the name is one field in a
+// table.
+static void copy_comm(void)
+{
+	const char *src = nosync_progname();
+	size_t i = 0;
+	if (src)
+		for (; src[i] && i + 1 < sizeof(comm_buf); i++) {
+			unsigned char c = (unsigned char)src[i];
+			comm_buf[i] = (c <= ' ' || c == '|' || c == 127) ? '_' : (char)c;
+		}
+	if (i == 0)
+		comm_buf[i++] = '?';
+	comm_buf[i] = '\0';
+}
+
+// Read NOSYNC_MODE and NOSYNC_DIR. Copy NOSYNC_DIR and the program name.
 static void nosync_load_env(void)
 {
 	const char *m = getenv("NOSYNC_MODE");
@@ -57,8 +84,24 @@ static void nosync_load_env(void)
 	else
 		mode = MODE_OFF;
 
+	copy_comm();
+
+	// A NOSYNC_DIR that does not fit is not cut. The library makes no
+	// record and writes one line to stderr.
 	const char *d = getenv("NOSYNC_DIR");
-	recdir = (d && d[0]) ? d : NULL;
+	if (d && d[0]) {
+		size_t dl = strlen(d);
+		if (dl < sizeof(recdir_buf)) {
+			memcpy(recdir_buf, d, dl + 1);
+			recdir = recdir_buf;
+		} else {
+			static const char msg[] =
+				"nosync: NOSYNC_DIR is too long; no records\n";
+			recdir = NULL;
+			ssize_t w = write(2, msg, sizeof(msg) - 1);
+			(void)w; // Nothing to do when stderr fails.
+		}
+	}
 }
 
 // Counters of this process. A forked child sets them to zero.
@@ -104,22 +147,6 @@ static uint64_t now_ns(void)
 	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
-// Copy the process name into dst. Replace spaces, control characters
-// and '|' with '_', so that the name is one field in a table.
-static void proc_name(char *dst, size_t n)
-{
-	const char *src = nosync_progname();
-	size_t i = 0;
-	if (src)
-		for (; src[i] && i + 1 < n; i++) {
-			unsigned char c = (unsigned char)src[i];
-			dst[i] = (c <= ' ' || c == '|' || c == 127) ? '_' : (char)c;
-		}
-	if (i == 0 && n > 1)
-		dst[i++] = '?';
-	dst[i] = '\0';
-}
-
 #define NUM_FMT "%020llu %020llu"
 #define NUM_LEN 41
 
@@ -128,7 +155,6 @@ static void rec_create(void)
 {
 	char path[PATH_MAX];
 	char buf[1024];
-	char name[64];
 	size_t len;
 	int fd, n;
 
@@ -141,9 +167,8 @@ static void rec_create(void)
 	if (n < 0 || (size_t)n >= sizeof(path))
 		return;
 
-	proc_name(name, sizeof(name));
 	n = snprintf(buf, sizeof(buf), "nosync-record 1\npid %ld\nmode %s\ncomm %s\n",
-		     (long)getpid(), mode == MODE_SKIP ? "skip" : "count", name);
+		     (long)getpid(), mode == MODE_SKIP ? "skip" : "count", comm_buf);
 	if (n < 0)
 		return;
 	len = (size_t)n;

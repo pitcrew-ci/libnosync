@@ -293,6 +293,36 @@ static int cmd_spawn(const char *self, const char *path)
 	return 0;
 }
 #endif
+// clobber PATH: overwrite the argument and environment strings with NUL
+// bytes, as the process title code of PostgreSQL does. Then the parent
+// calls fsync one time and a forked child calls it two times. Do not
+// call getenv after the overwrite.
+static int cmd_clobber(char **argv, char **envp, const char *path)
+{
+	char *lo = argv[0];
+	char *hi = lo;
+	for (char **a = argv; *a; a++)
+		if (*a + strlen(*a) + 1 > hi)
+			hi = *a + strlen(*a) + 1;
+	for (char **e = envp; *e; e++)
+		if (*e + strlen(*e) + 1 > hi)
+			hi = *e + strlen(*e) + 1;
+	int fd = open_rw(path);
+	write_block(fd, 0);
+	memset(lo, 0, (size_t)(hi - lo));
+	fsync(fd);
+	pid_t pid = fork();
+	if (pid < 0)
+		die("fork");
+	if (pid == 0) {
+		fsync(fd);
+		fsync(fd);
+		_exit(0);
+	}
+	int st;
+	waitpid(pid, &st, 0);
+	return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : 1;
+}
 
 static const char *thr_path;
 static int thr_n;
@@ -325,8 +355,10 @@ static int cmd_threads(const char *path, int t, int n)
 	return 0;
 }
 
-int main(int argc, char **argv)
+int main(int argc, char **argv, char **envp)
 {
+	if (argc >= 3 && strcmp(argv[1], "clobber") == 0)
+		return cmd_clobber(argv, envp, argv[2]);
 	if (argc >= 4 && strcmp(argv[1], "loop") == 0)
 		return cmd_loop(argv[2], atoi(argv[3]));
 	if (argc >= 2 && strcmp(argv[1], "errors") == 0)

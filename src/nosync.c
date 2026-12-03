@@ -25,7 +25,9 @@
 // The library uses only these libc interfaces: dlsym(RTLD_NEXT),
 // mmap, clock_gettime, pthread_atfork, fcntl, close, write, getpid,
 // getenv, snprintf and strcmp. It also reads program_invocation_short_name,
-// a GNU extension that musl provides too. Keep this list short: it is the
+// a GNU extension that musl provides too. The library copies the values
+// of getenv and of program_invocation_short_name at init. It keeps no
+// pointer into the environment or argument area. Keep this list short: it is the
 // part of the code that depends on the libc.
 
 #define _GNU_SOURCE
