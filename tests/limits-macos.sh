@@ -67,7 +67,7 @@ detail "os: $(sw_vers -productVersion) $(uname -m)"
 detail "csrutil: $(csrutil status 2>&1 | head -1)"
 
 # first_line FILE: the first line of a file, cut to 300 characters.
-first_line() { head -n 1 "$1" | cut -c 1-300; }
+first_line() { head -n 1 "$1" | cut -c 1-700; }
 
 # 1. A program that SIP protects. The plan said "ignores". The first
 # runs showed that such a program stops with exit code 134. The line
@@ -182,6 +182,27 @@ else
 	say go_sync_is_fullfsync "skipped (no go)"
 	say unsetenv_reaches_go_child "skipped (no go)"
 fi
+
+# 5c. A launcher that starts the real program with exec. The library
+# removes its entry before the exec, so the real program has no library.
+py="$(command -v python3 || true)"
+case "$py" in
+"" | /usr/bin/* | /bin/* | /System/*) say python_launcher_keeps_library "skipped (python3: ${py:-none})" ;;
+*)
+	real_py="$("$py" -c 'import os, sys; print(os.path.realpath(sys.executable))' 2> /dev/null || echo "$py")"
+	pycode='import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)
+os.write(fd, b"x")
+os.fsync(fd)'
+	d="$(newdir pylaunch)"
+	run count "$d" "$real_py" -c "$pycode" "$work/pylaunch.dat" > /dev/null 2>&1
+	n="$(recs "$d")"
+	d="$(newdir pyinherit)"
+	NOSYNC_INHERIT=1 run count "$d" "$real_py" -c "$pycode" "$work/pyinherit.dat" > /dev/null 2>&1
+	detail "python3 $real_py: records=$n; with NOSYNC_INHERIT=1 records=$(recs "$d")"
+	if [ "$n" -ge 1 ]; then say python_launcher_keeps_library holds; else say python_launcher_keeps_library "DOES NOT HOLD (records=$n)"; fi
+	;;
+esac
 
 # 6. A missing library stops the program. A wrong path does not give a
 # silent run without the library.
