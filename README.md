@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/brand/banner-dark.svg">
+  <img src=".github/brand/banner.svg" alt="PitCrew libnosync" width="100%">
+</picture>
+
 # libnosync
 
 A small preload library for Linux and macOS. It skips or counts `fsync` and other
