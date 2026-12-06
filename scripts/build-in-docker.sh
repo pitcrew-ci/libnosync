@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Build the library in a container.
 # Usage: scripts/build-in-docker.sh LIBC ARCH OUTDIR
-#   LIBC   glibc (image ubuntu:22.04) or musl (image alpine:3.22)
+#   LIBC   glibc (image ubuntu:22.04) or musl (image alpine:3.25)
 #   ARCH   x86_64 or aarch64
 # The script writes OUTDIR/libnosync-LIBC-ARCH.so. The container runs
 # tests/run.sh first. The musl file gets an EI_OSABI mark (see below).
@@ -18,7 +18,7 @@ glibc)
 	setup='apt-get update -q && apt-get install -yq --no-install-recommends gcc libc6-dev'
 	;;
 musl)
-	image=alpine:3.22
+	image=alpine:3.25
 	setup='apk add --no-cache gcc musl-dev bash coreutils findutils gawk'
 	;;
 *) echo "unknown LIBC: $libc" >&2; exit 2 ;;
