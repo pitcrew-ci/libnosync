@@ -10,7 +10,7 @@
 #      refuses it (the file has EI_OSABI 0xff), prints one line, and the
 #      program runs without the library: exit 0, real fsync results, no
 #      record. This is tested on the host and in ubuntu:20.04.
-#   2. The same musl library in alpine:3.22: it loads, and a record is
+#   2. The same musl library in alpine:3.25: it loads, and a record is
 #      written.
 #   3. A static program with the glibc library: exit 0, no record.
 # A glibc library in a musl process stops the process. This is not
@@ -65,7 +65,7 @@ if [ "$(printf '%s\n' "$out" | grep -c '^rc=0$')" = 2 ]; then ok "ubuntu:20.04 (
 
 # 2. musl process (alpine): the file loads, and a record is written.
 mkdir -p "$build/arec"
-out="$(docker run --rm -e "OWNER=$(id -u):$(id -g)" -v "$root:/src:ro" -v "$musl_lib:/l.so:ro" -v "$build/arec:/rec" alpine:3.22 sh -c '
+out="$(docker run --rm -e "OWNER=$(id -u):$(id -g)" -v "$root:/src:ro" -v "$musl_lib:/l.so:ro" -v "$build/arec:/rec" alpine:3.25 sh -c '
 	apk add --no-cache gcc musl-dev > /dev/null || exit 90
 	gcc -O2 -pthread -o /tmp/synctest /src/tests/synctest.c || exit 91
 	LD_PRELOAD=/l.so NOSYNC_MODE=count NOSYNC_DIR=/rec /tmp/synctest all /tmp/all.dat > /dev/null; echo rc=$?
